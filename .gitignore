@@ -1,0 +1,6 @@
+bin/
+reports/
+.keys/
+*.key
+__pycache__/
+.DS_Store

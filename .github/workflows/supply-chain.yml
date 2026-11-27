@@ -1,0 +1,175 @@
+name: supply-chain
+
+# Build -> SBOM -> Scan -> Gate -> Sign (keyless) -> Attest -> Verify
+# Runs both variants so the Actions summary shows BEFORE vs AFTER side by side.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege by default; the job widens only what it needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  supply-chain:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [vulnerable, secure]
+    permissions:
+      contents: read
+      packages: write          # push image + signatures to GHCR
+      id-token: write          # GitHub OIDC token -> short-lived Sigstore (Fulcio) cert
+      security-events: write   # upload SARIF to the Security tab
+    steps:
+      # Every third-party action is pinned to a full commit SHA, not a tag.
+      # In March 2026 attackers force-pushed 76 of 77 trivy-action tags to
+      # malware; anyone pinned to a SHA was unaffected.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install trivy / syft / cosign (pinned versions + pinned SHA-256)
+        run: |
+          ./scripts/00-tools.sh
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image name
+        id: name
+        run: echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.variant == 'secure' && 'Dockerfile' || 'Dockerfile.vulnerable' }}
+          push: true
+          tags: ${{ steps.name.outputs.image }}:${{ matrix.variant }}-${{ github.sha }}
+          provenance: mode=max   # SLSA build provenance from BuildKit
+
+      - name: Record digest
+        id: ref
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p reports/${{ matrix.variant }}
+          echo "ref=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "${IMAGE}@${DIGEST}" > reports/${{ matrix.variant }}/image-ref.txt
+
+      - name: SBOM (Syft -> CycloneDX + SPDX)
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          OUT: reports/${{ matrix.variant }}
+        run: |
+          syft scan "registry:${REF}" -q \
+            -o "cyclonedx-json=${OUT}/sbom.cdx.json" \
+            -o "spdx-json=${OUT}/sbom.spdx.json"
+          echo "components: $(jq '.components|length' ${OUT}/sbom.cdx.json)"
+
+      - name: Scan (Trivy)
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          OUT: reports/${{ matrix.variant }}
+        run: |
+          trivy image --quiet --format json        -o "${OUT}/trivy.json"             "$REF"
+          trivy image --quiet --skip-db-update --format sarif       -o "${OUT}/trivy.sarif"            "$REF"
+          trivy image --quiet --skip-db-update --format cosign-vuln -o "${OUT}/trivy.cosign-vuln.json" "$REF"
+          mkdir -p /tmp/cfg && cp "${{ matrix.variant == 'secure' && 'Dockerfile' || 'Dockerfile.vulnerable' }}" /tmp/cfg/Dockerfile
+          trivy config --quiet --format json -o "${OUT}/trivy-config.json" /tmp/cfg || true
+
+      - name: Upload SARIF to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: reports/${{ matrix.variant }}/trivy.sarif
+          category: trivy-${{ matrix.variant }}
+
+      - name: Policy gate - no fixable CRITICAL vulnerabilities
+        id: gate
+        # The vulnerable variant is EXPECTED to fail; we keep going to show the contrast.
+        continue-on-error: ${{ matrix.variant == 'vulnerable' }}
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          if trivy image --quiet --skip-db-update --severity CRITICAL --ignore-unfixed --exit-code 1 "$REF"; then
+            echo PASS > reports/${{ matrix.variant }}/gate.txt
+          else
+            echo FAIL > reports/${{ matrix.variant }}/gate.txt
+            echo "::error::Fixable CRITICAL vulnerabilities in ${{ matrix.variant }} - release blocked"
+            exit 1
+          fi
+
+      - name: Sign + attest (keyless, only if the gate passed)
+        if: steps.gate.outcome == 'success' && github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          OUT: reports/${{ matrix.variant }}
+        run: |
+          cosign sign   --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate "${OUT}/sbom.cdx.json"         "$REF"
+          cosign attest --yes --type vuln      --predicate "${OUT}/trivy.cosign-vuln.json" "$REF"
+          echo SIGNED > "${OUT}/signed.txt"
+
+      - name: Verify (what the cluster admission policy will check)
+        if: steps.gate.outcome == 'success' && github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          OUT: reports/${{ matrix.variant }}
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          cosign verify \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$REF" > "${OUT}/verify-signature.json"
+          cosign verify-attestation --type cyclonedx \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$REF" > /dev/null
+          echo "signature=PASS" > "${OUT}/verify.txt"
+
+      - name: Job summary
+        if: always()
+        env:
+          OUT: reports/${{ matrix.variant }}
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          {
+            echo "## ${{ matrix.variant }}"
+            echo "\`${REF}\`"
+            echo
+            echo "| Critical | High | Medium | Low | SBOM components | Gate | Signed |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r --arg comps "$(jq '.components|length' ${OUT}/sbom.cdx.json 2>/dev/null || echo ?)" \
+                  --arg gate "$(cat ${OUT}/gate.txt 2>/dev/null || echo n/a)" \
+                  --arg signed "$(cat ${OUT}/signed.txt 2>/dev/null || echo no)" \
+              '[.Results[]?.Vulnerabilities[]?] as $v
+               | "| \([$v[]|select(.Severity=="CRITICAL")]|length) | \([$v[]|select(.Severity=="HIGH")]|length) | \([$v[]|select(.Severity=="MEDIUM")]|length) | \([$v[]|select(.Severity=="LOW")]|length) | \($comps) | \($gate) | \($signed) |"' \
+              ${OUT}/trivy.json 2>/dev/null || echo "| scan missing | | | | | | |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: reports-${{ matrix.variant }}
+          path: reports/${{ matrix.variant }}
