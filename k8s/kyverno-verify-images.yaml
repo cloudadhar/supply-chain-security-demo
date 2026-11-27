@@ -1,0 +1,46 @@
+# OPTIONAL - "verify at deploy" in a real cluster.
+# Kyverno blocks any Pod whose image from this repo is not signed by THIS
+# repo's GitHub Actions workflow on main, and has no signed CycloneDX SBOM.
+#
+#   helm repo add kyverno https://kyverno.github.io/kyverno/ && helm install kyverno kyverno/kyverno -n kyverno --create-namespace
+#   kubectl apply -f k8s/kyverno-verify-images.yaml
+#
+# Replace cloudadhar/supply-chain-security-demo with your org/repo.
+# Check your Kyverno version's docs for its support of Cosign v3's bundle format.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-supply-chain-demo-images
+  annotations:
+    policies.kyverno.io/title: Verify image signature and SBOM attestation
+spec:
+  webhookTimeoutSeconds: 30
+  background: false
+  rules:
+    - name: require-signed-image-and-sbom
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/cloudadhar/supply-chain-security-demo*"
+          failureAction: Enforce
+          mutateDigest: true        # rewrite tag -> digest, so what was verified is what runs
+          verifyDigest: true
+          attestors:
+            - entries:
+                - keyless:
+                    subject: "https://github.com/cloudadhar/supply-chain-security-demo/.github/workflows/supply-chain.yml@refs/heads/main"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      url: https://rekor.sigstore.dev
+          attestations:
+            - type: https://cyclonedx.org/bom
+              attestors:
+                - entries:
+                    - keyless:
+                        subject: "https://github.com/cloudadhar/supply-chain-security-demo/.github/workflows/supply-chain.yml@refs/heads/main"
+                        issuer: "https://token.actions.githubusercontent.com"
+                        rekor:
+                          url: https://rekor.sigstore.dev

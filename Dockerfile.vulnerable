@@ -1,0 +1,15 @@
+# "BEFORE" image - the kind of Dockerfile we all have somewhere.
+#  - old, end-of-life base image (Debian 11 / Python 3.9)
+#  - mutable tag, not pinned by digest
+#  - outdated dependencies
+#  - runs as root, no healthcheck
+FROM python:3.9-slim-bullseye
+
+WORKDIR /app
+COPY app/requirements-vulnerable.txt requirements.txt
+RUN pip install -r requirements.txt
+COPY app/app.py .
+
+ENV APP_VARIANT=vulnerable
+EXPOSE 8080
+CMD ["gunicorn", "-b", "0.0.0.0:8080", "app:app"]
