@@ -59,6 +59,126 @@ make scan VARIANT=secure
 All outputs land in `reports/<variant>/`:
 `sbom.cdx.json`, `sbom.spdx.json`, `sbom.txt`, `trivy.json`, `trivy.sarif`, `trivy.txt`, `trivy-from-sbom.txt`, `trivy-config.json`, `trivy.cosign-vuln.json`, `verify-*.json`, `cosign-tree.txt`, and `reports/index.html`.
 
+## Hands-on lab: find the vulnerabilities, fix them, prove the fix
+
+Follow these steps yourself after the session. You will run the BEFORE image, read what the tools report, fix it the same way `Dockerfile` does, and watch the gate turn from FAIL to PASS.
+
+### Part 0: Setup (once)
+
+```bash
+git clone https://github.com/cloudadhar/supply-chain-security-demo.git
+cd supply-chain-security-demo
+make tools                       # trivy, syft, cosign into ./bin (SHA-256 verified)
+export PATH="$PWD/bin:$PATH"
+make warmup                      # Trivy DB + base images
+make registry                    # local registry on localhost:5000
+```
+
+> macOS: if port 5000 is busy, turn off **AirPlay Receiver** (System Settings → General → AirDrop & Handoff).
+
+### Part 1: BEFORE fixing (vulnerable image)
+
+**Step 1. Build, generate the SBOM, scan and gate**
+
+```bash
+make build sbom scan VARIANT=vulnerable
+```
+
+Expected: `GATE FAILED - fixable CRITICAL vulnerabilities found; release blocked`.
+
+**Step 2. Look at what is inside (SBOM)**
+
+```bash
+wc -l reports/vulnerable/sbom.txt                      # how many packages?
+grep -iE 'django|werkzeug|flask' reports/vulnerable/sbom.txt
+```
+
+**Step 3. Read the scan results**
+
+```bash
+less reports/vulnerable/trivy.txt                      # full table
+# Only the CRITICAL ones that have a fix (what the gate blocks on):
+jq -r '.Results[].Vulnerabilities[]? | select(.Severity=="CRITICAL" and .FixedVersion!=null and .FixedVersion!="")
+       | "\(.PkgName)\t\(.InstalledVersion) -> \(.FixedVersion)\t\(.VulnerabilityID)"' \
+   reports/vulnerable/trivy.json | sort -u
+```
+
+Note down for each finding: the package, whether it comes from the **OS** (Debian) or the **app** (pip), and the fixed version.
+
+**Step 4. Check the Dockerfile itself (misconfigurations)**
+
+```bash
+trivy config Dockerfile.vulnerable                     # root user, no HEALTHCHECK, etc.
+```
+
+**Step 5. Try to sign it (it should refuse)**
+
+```bash
+make sign VARIANT=vulnerable                           # refuses: the gate failed
+```
+
+### Part 2: Fix the vulnerabilities
+
+Work on your own branch so you can always go back:
+
+```bash
+git checkout -b my-fix
+```
+
+Edit `Dockerfile.vulnerable` and `app/requirements-vulnerable.txt`. Fix one thing at a time and re-scan after each fix (Step 10) so you see what each change removed.
+
+| # | Problem found | Fix |
+|---|---|---|
+| 6 | End-of-life base image `python:3.9-slim-bullseye` brings OS CVEs | `FROM python:3.13-slim` (later pin by digest: `make pin-base`) |
+| 7 | Old Python packages (Flask 2.2.2, Werkzeug 2.2.2, requests 2.25.1, urllib3 1.26.5, gunicorn 20.1.0) | Use the fixed versions from Step 3, or copy the pins from `app/requirements.txt` |
+| 8 | `django==3.2.12` is not used by the app at all | Delete the line. The best fix is removing what you don't need. |
+| 9 | Runs as root, no healthcheck, build tools in the final image | Multi-stage build, `USER 10001`, `HEALTHCHECK` (copy the pattern from `Dockerfile`) |
+
+**Step 10. Re-scan after each fix**
+
+```bash
+make build sbom scan VARIANT=vulnerable
+```
+
+Watch the CRITICAL / HIGH counts drop. Repeat until you see `GATE PASSED`.
+
+### Part 3: AFTER fixing (prove it)
+
+**Step 11. Sign, attest and verify**
+
+```bash
+make sign verify report VARIANT=vulnerable
+make open
+```
+
+Expected: the signature is valid, the SBOM attestation is valid, and the **tampered image is REJECTED**.
+
+**Step 12. Compare with the reference fix**
+
+```bash
+make step VARIANT=secure                               # the hardened Dockerfile from this repo
+make report && make open                               # before/after side by side
+diff Dockerfile.vulnerable Dockerfile                  # how close did you get?
+```
+
+**Step 13. Go back to the original (optional)**
+
+```bash
+git checkout main                                      # your fix stays on the my-fix branch
+make clean
+```
+
+### Checklist: what "fixed" means
+
+- [ ] Gate passes: no fixable CRITICAL vulnerabilities
+- [ ] Current, supported base image (ideally pinned by digest)
+- [ ] Only the dependencies the app actually uses, at patched versions
+- [ ] Non-root user and a healthcheck; `trivy config` is clean
+- [ ] Image signed, SBOM attested, `cosign verify` passes
+- [ ] A tampered image is rejected
+
+**Bonus:** push your `my-fix` branch to your own fork and open the **Actions** tab. The same steps run in CI with keyless signing, and your findings show up in the **Security** tab.
+
 ## CI: GitHub Actions (`.github/workflows/supply-chain.yml`)
 
 Matrix over both variants. For each: build + push to GHCR (with BuildKit SLSA provenance) → Syft SBOM → Trivy scan → SARIF to the **Security** tab → gate → **keyless** Cosign sign + attest (GitHub OIDC → Fulcio cert → Rekor log) → verify against the workflow identity → job summary table → artifacts.
