@@ -74,6 +74,8 @@ make warmup                      # Trivy DB + base images
 make registry                    # local registry on localhost:5000
 ```
 
+> **`zsh: command not found: trivy`?** The tools live in `./bin`, and `export PATH` only lasts for the current terminal window. In every new terminal, run `export PATH="$PWD/bin:$PATH"` again from the repo folder, or call the tools directly as `./bin/trivy`, `./bin/syft` and `./bin/cosign`. The `make` targets don't need this, because the Makefile adds `./bin` itself. To make it permanent, add `export PATH="$HOME/Documents/GitHub/supply-chain-security-demo/bin:$PATH"` (your repo path) to `~/.zshrc`.
+>
 > macOS: if port 5000 is busy, turn off **AirPlay Receiver** (System Settings → General → AirDrop & Handoff).
 
 ### Part 1: BEFORE fixing (vulnerable image)
@@ -108,7 +110,7 @@ Note down for each finding: the package, whether it comes from the **OS** (Debia
 **Step 4. Check the Dockerfile itself (misconfigurations)**
 
 ```bash
-trivy config Dockerfile.vulnerable                     # root user, no HEALTHCHECK, etc.
+./bin/trivy config Dockerfile.vulnerable                     # root user, no HEALTHCHECK, etc.
 ```
 
 **Step 5. Try to sign it (it should refuse)**
@@ -192,7 +194,7 @@ To use: push this repo to GitHub, enable Actions. Make the GHCR package public i
 Verify a CI-signed image from your laptop:
 
 ```bash
-cosign verify ghcr.io/<org>/<repo>@sha256:<digest> \
+./bin/cosign verify ghcr.io/<org>/<repo>@sha256:<digest> \
   --certificate-identity "https://github.com/<org>/<repo>/.github/workflows/supply-chain.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
