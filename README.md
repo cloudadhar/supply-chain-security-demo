@@ -203,6 +203,42 @@ Verify a CI-signed image from your laptop:
 
 In March 2026, Trivy itself was hit: attackers used a leftover credential to publish a malicious **v0.69.4** release through the official channels and force-pushed 76 of 77 `trivy-action` tags to credential-stealing code (GHSA-69fq-xp46-6x23 / CVE-2026-33634). Pipelines pinned to commit SHAs were not affected. Your security tooling is part of your supply chain — this repo pins tool versions, tool hashes and action SHAs for exactly that reason.
 
+## Live demo run sheet (on stage)
+
+**Reset first** (after any practice run):
+
+```bash
+git checkout main && git status        # main, nothing to commit
+make clean                             # removes old reports; keeps keys, tools and registry
+```
+
+**Live, in a fresh terminal:**
+
+```bash
+cd ~/Documents/GitHub/supply-chain-security-demo
+export PATH="$PWD/bin:$PATH"                     # tools in ./bin (needed in every new terminal)
+docker ps | grep demo-registry || make registry  # local registry on :5000
+make demo-live                                   # press Enter before each command
+make open                                        # HTML before/after report
+```
+
+| Act | What the audience sees | Say |
+|---|---|---|
+| 1. Vulnerable | SBOM (~127 packages), Trivy finds CRITICALs (e.g. Django 3.2.12), **GATE FAILED**, signing refused | "Fail on what you *can* fix. This image never gets signed." |
+| 2. Secure | Gate passes, Cosign signs, SBOM attestation attached, `cosign verify` valid, **tampered image REJECTED** | "Same tag, different digest, so verification catches it." |
+| 3. Report | `reports/index.html`: before/after delta, severity split, badges | "One page your auditor can read." |
+| 4. CI | GitHub **Actions** run: vulnerable blocked, secure signed keylessly. **Rekor** link in the job summary. **Security** tab with Trivy findings. `supply-chain-report` artifact | "Same pipeline, no keys to manage, public transparency log." |
+
+**If something breaks:**
+
+| Problem | Fix |
+|---|---|
+| `command not found: trivy` | `export PATH="$PWD/bin:$PATH"` or use `./bin/trivy` |
+| Registry won't start on :5000 (macOS) | Turn off AirPlay Receiver, then `make registry` |
+| Venue Wi-Fi is down | `OFFLINE=1 make demo-live` |
+| Docker not running | Start Docker Desktop, wait for "running", then retry |
+| Anything else | Switch to the open browser tab with the last green GitHub Actions run and walk through it |
+
 ## Stage checklist (night before)
 
 - [ ] `make tools && make warmup` on the presenting laptop
