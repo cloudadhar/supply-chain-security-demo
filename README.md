@@ -229,24 +229,6 @@ make open                                        # HTML before/after report
 | 3. Report | `reports/index.html`: before/after delta, severity split, badges | "One page your auditor can read." |
 | 4. CI | GitHub **Actions** run: vulnerable blocked, secure signed keylessly. **Rekor** link in the job summary. **Security** tab with Trivy findings. `supply-chain-report` artifact | "Same pipeline, no keys to manage, public transparency log." |
 
-**If something breaks:**
-
-| Problem | Fix |
-|---|---|
-| `command not found: trivy` | `export PATH="$PWD/bin:$PATH"` or use `./bin/trivy` |
-| Registry won't start on :5000 (macOS) | Turn off AirPlay Receiver, then `make registry` |
-| Venue Wi-Fi is down | `OFFLINE=1 make demo-live` |
-| Docker not running | Start Docker Desktop, wait for "running", then retry |
-| Anything else | Switch to the open browser tab with the last green GitHub Actions run and walk through it |
-
-## Stage checklist (night before)
-
-- [ ] `make tools && make warmup` on the presenting laptop
-- [ ] `make demo` once end to end, then `make clean`
-- [ ] `OFFLINE=1 make demo` once with Wi-Fi off
-- [ ] Terminal font ≥ 20 pt, dark theme; browser tab with `reports/index.html` from a successful run as a backup
-- [ ] GitHub Actions run from `main` open in a tab (Security tab + job summary)
-- [ ] `docker ps` shows `demo-registry`
 
 ## Optional: enforce in Kubernetes
 
