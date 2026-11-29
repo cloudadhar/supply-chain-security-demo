@@ -10,5 +10,5 @@ if docker ps --format '{{.Names}}' | grep -qx demo-registry; then
 fi
 docker rm -f demo-registry >/dev/null 2>&1 || true
 run docker run -d --restart unless-stopped -p 5000:5000 --name demo-registry registry:3
-sleep 1
-curl -sf http://localhost:5000/v2/ >/dev/null && ok "registry up: http://localhost:5000"
+for i in $(seq 1 15); do curl -sf http://localhost:5000/v2/ >/dev/null && break; sleep 1; done
+if curl -sf http://localhost:5000/v2/ >/dev/null; then ok "registry up: http://localhost:5000"; else fail "registry did not start on :5000 (is AirPlay Receiver off?)"; exit 1; fi

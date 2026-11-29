@@ -56,5 +56,5 @@ if [[ $rc -eq 0 ]]; then
   ok "GATE PASSED - image may be signed and released"; echo PASS > "$OUT/gate.txt"
 else
   fail "GATE FAILED - fixable ${GATE_SEVERITY} vulnerabilities found; release blocked"; echo FAIL > "$OUT/gate.txt"
-  [[ "${ENFORCE_GATE:-0}" == "1" ]] && exit 1
+  if [[ "${ENFORCE_GATE:-0}" == "1" ]]; then exit 1; fi
 fi

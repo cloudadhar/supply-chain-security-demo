@@ -166,6 +166,10 @@ jobs:
               '[.Results[]?.Vulnerabilities[]?] as $v
                | "| \([$v[]|select(.Severity=="CRITICAL")]|length) | \([$v[]|select(.Severity=="HIGH")]|length) | \([$v[]|select(.Severity=="MEDIUM")]|length) | \([$v[]|select(.Severity=="LOW")]|length) | \($comps) | \($gate) | \($signed) |"' \
               ${OUT}/trivy.json 2>/dev/null || echo "| scan missing | | | | | | |"
+            if [ -f "${OUT}/signed.txt" ]; then
+              echo
+              echo "Signature recorded in the public Rekor transparency log: https://search.sigstore.dev/?hash=${REF#*@}"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -173,3 +177,34 @@ jobs:
         with:
           name: reports-${{ matrix.variant }}
           path: reports/${{ matrix.variant }}
+
+  # One HTML dashboard comparing BEFORE (vulnerable) and AFTER (secure).
+  report:
+    needs: supply-chain
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: reports-*
+          path: downloaded
+
+      - name: Build HTML report
+        run: |
+          mkdir -p reports
+          for d in downloaded/reports-*; do
+            [ -d "$d" ] && cp -r "$d" "reports/${d#downloaded/reports-}"
+          done
+          python3 report/build_report.py
+          echo "HTML report: download the **supply-chain-report** artifact below and open index.html" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supply-chain-report
+          path: reports/index.html
